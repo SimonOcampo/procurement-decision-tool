@@ -8,7 +8,7 @@ import Radio from "@mui/material/Radio";
 import RadioGroup from "@mui/material/RadioGroup";
 import TextField from "@mui/material/TextField";
 
-const API_ENDPOINT = "/api/procurement-submissions";
+const API_BASE_URL = import.meta.env.VITE_API_URL?.trim();
 
 const urgencyOptions = [
   { value: "low", label: "Low" },
@@ -233,6 +233,14 @@ function buildPayload(values) {
   return payload;
 }
 
+function getApiUrl(path) {
+  if (!API_BASE_URL) {
+    throw new Error("VITE_API_URL is not configured.");
+  }
+
+  return `${API_BASE_URL.replace(/\/+$/, "")}${path}`;
+}
+
 function BooleanRadioGroup({ label, name, value, onChange }) {
   const labelId = `${name}-label`;
 
@@ -339,7 +347,7 @@ export default function ProcurementRequestForm() {
     }));
 
     try {
-      const response = await fetch(API_ENDPOINT, {
+      const response = await fetch(getApiUrl("/submit-request"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

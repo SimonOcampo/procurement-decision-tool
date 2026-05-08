@@ -32,25 +32,31 @@ class _EvaluationContext:
     score_breakdown: list[dict[str, int | str]] = field(default_factory=list)
 
     def reject(self, reason: str) -> None:
+        """Record a hard-reject reason for the current evaluation."""
         self.hard_reject = True
         self.reasons.append(reason)
 
     def review(self, reason: str) -> None:
+        """Record a mandatory-review reason for the current evaluation."""
         self.mandatory_review = True
         self.reasons.append(reason)
 
     def approve_candidate_reason(self, reason: str) -> None:
+        """Record that the submission is eligible for rule-based approval."""
         self.approval_candidate = True
         self.reasons.append(reason)
 
     def note(self, reason: str) -> None:
+        """Append an explanatory note to the evaluation reasoning."""
         self.reasons.append(reason)
 
     def flag(self, value: str) -> None:
+        """Add a unique pricing or review flag to the evaluation."""
         if value not in self.flags:
             self.flags.append(value)
 
     def add_score(self, factor: str, points: int, reason: str | None = None) -> None:
+        """Apply a score adjustment and record its audit explanation."""
         self.score += points
         self.score_breakdown.append({"factor": factor, "points": points})
 
@@ -105,6 +111,7 @@ class DecisionEngine:
     )
 
     def __post_init__(self) -> None:
+        """Validate engine configuration before evaluating submissions."""
         for field_name in (
             "low_cost_threshold",
             "high_cost_threshold",
@@ -131,6 +138,7 @@ class DecisionEngine:
             raise ValueError("max_reasoning_length is too small for audit explanations.")
 
     def evaluate(self, submission: SubmissionCreate) -> dict[str, Any]:
+        """Evaluate a procurement submission and return decision metadata."""
         ctx = _EvaluationContext()
 
         if not self._validate_numeric_inputs(submission, ctx):
@@ -160,6 +168,7 @@ class DecisionEngine:
         total_cost: Decimal,
         ctx: _EvaluationContext,
     ) -> None:
+        """Apply baseline procurement rules for justification, vendor, and cost."""
         missing_justification = self._is_blank(submission.reason_for_purchase)
         unclear_deliverables = self._is_unclear(submission.deliverables_received)
         no_vendor = not submission.vendor_selected or self._is_blank(submission.vendor_name)
@@ -199,6 +208,7 @@ class DecisionEngine:
         price_increase: _PriceIncreaseAnalysis,
         ctx: _EvaluationContext,
     ) -> None:
+        """Apply renewal-specific rules for usage, dates, cycles, and increases."""
         if not submission.is_renewal:
             return
 
@@ -236,6 +246,7 @@ class DecisionEngine:
                 )
 
     def _apply_cpi_rules(self, price_increase: _PriceIncreaseAnalysis, ctx: _EvaluationContext) -> None:
+        """Apply CPI threshold review and flag rules for renewal increases."""
         if not price_increase.is_above_cpi:
             return
 
@@ -253,6 +264,7 @@ class DecisionEngine:
         cost_per_user: Decimal,
         ctx: _EvaluationContext,
     ) -> None:
+        """Apply cost-versus-value rules using total cost and cost per user."""
         high_cost = total_cost >= self._to_decimal(self.high_cost_threshold)
         high_cost_per_user = cost_per_user >= self._to_decimal(self.high_cost_per_user_threshold)
         low_usage = self._has_low_or_missing_usage(submission.usage_volume)
@@ -280,6 +292,7 @@ class DecisionEngine:
         market_price_signal: MarketPriceSignal,
         ctx: _EvaluationContext,
     ) -> None:
+        """Apply additive scoring rules after mandatory rule checks."""
         if submission.is_budgeted:
             ctx.add_score("budgeted request", 2)
 
@@ -307,6 +320,7 @@ class DecisionEngine:
             ctx.add_score("good market price", 2)
 
     def _resolve_decision(self, ctx: _EvaluationContext) -> tuple[DecisionResult, str]:
+        """Resolve the final decision from hard rules, review rules, and score."""
         if ctx.hard_reject:
             return DecisionResult.REJECT, f"Final decision: reject because one or more hard-reject rules triggered; score {ctx.score}."
 
@@ -323,6 +337,7 @@ class DecisionEngine:
         return decision, f"Final decision: {decision.value} from score {ctx.score} using score bands."
 
     def _decision_from_score(self, score: int) -> DecisionResult:
+        """Map the numeric score to its configured decision band."""
         if score >= 3:
             return DecisionResult.APPROVE
         if score >= 0:
@@ -330,6 +345,7 @@ class DecisionEngine:
         return DecisionResult.REJECT
 
     def _price_increase_analysis(self, submission: SubmissionCreate) -> _PriceIncreaseAnalysis:
+        """Calculate renewal price increase metadata for rule evaluation."""
         if submission.previous_cost is None or submission.current_cost is None:
             return _PriceIncreaseAnalysis(None, False, "not available")
 
@@ -353,6 +369,7 @@ class DecisionEngine:
         )
 
     def _renewal_cycle_count(self, submission: SubmissionCreate, today: date) -> int:
+        """Return elapsed renewal cycles from contract start through today."""
         if submission.original_contract_start_date is None or submission.contract_length_months is None:
             return 0
         if submission.contract_length_months <= 0 or submission.original_contract_start_date > today:
@@ -362,6 +379,7 @@ class DecisionEngine:
         return months_since_start // submission.contract_length_months
 
     def _months_between(self, start: date, end: date) -> int:
+        """Return the full calendar months elapsed between two dates."""
         if start > end:
             return 0
 
@@ -371,6 +389,7 @@ class DecisionEngine:
         return max(months, 0)
 
     def _market_price_signal(self, submission: SubmissionCreate) -> MarketPriceSignal:
+        """Infer market pricing signal from submission text fields."""
         text = " ".join(
             (
                 submission.description,
@@ -388,6 +407,7 @@ class DecisionEngine:
         return "unknown"
 
     def _has_poor_justification(self, value: str | None) -> bool:
+        """Return whether the purchase justification is missing or too vague."""
         if self._is_blank(value):
             return True
 
@@ -396,15 +416,19 @@ class DecisionEngine:
         return word_count < self.poor_justification_min_words or cleaned in self.vague_justification_terms
 
     def _has_low_or_missing_usage(self, value: str | None) -> bool:
+        """Return whether usage information is absent or indicates low usage."""
         return self._is_blank(value) or self._contains_term(value, self.low_usage_terms)
 
     def _has_no_usage_justification(self, value: str | None) -> bool:
+        """Return whether usage justification is absent or explicitly unavailable."""
         return self._is_blank(value) or self._contains_term(value, self.no_usage_justification_terms)
 
     def _is_unclear(self, value: str | None) -> bool:
+        """Return whether a text value is blank or contains unclear language."""
         return self._is_blank(value) or self._contains_term(value, self.unclear_terms)
 
     def _validate_numeric_inputs(self, submission: SubmissionCreate, ctx: _EvaluationContext) -> bool:
+        """Validate numeric submission inputs before Decimal conversion."""
         valid = True
 
         if not isinstance(submission.quantity, int) or submission.quantity <= 0:
@@ -450,6 +474,7 @@ class DecisionEngine:
         price_increase: _PriceIncreaseAnalysis | None,
         market_price_signal: MarketPriceSignal,
     ) -> dict[str, Any]:
+        """Build the API-facing decision result from evaluation context."""
         pricing_analysis_result: dict[str, Any] = {
             "flags": list(ctx.flags),
             "market_price_signal": market_price_signal,
@@ -471,6 +496,7 @@ class DecisionEngine:
         }
 
     def _contains_term(self, value: str, terms: tuple[str, ...]) -> bool:
+        """Return whether normalized text contains any configured term."""
         normalized_value = self._normalize_text(value)
         tokens = set(re.findall(r"[a-z0-9]+", normalized_value))
 
@@ -494,21 +520,26 @@ class DecisionEngine:
         return False
 
     def _format_reasoning(self, reasons: list[str]) -> str:
+        """Join and trim reasoning notes to the configured maximum length."""
         reasoning = " ".join(reason for reason in reasons if reason).strip()
         if len(reasoning) <= self.max_reasoning_length:
             return reasoning
         return reasoning[: self.max_reasoning_length - 3].rstrip() + "..."
 
     def _format_money(self, value: Decimal | float | int) -> str:
+        """Format a numeric value as currency for audit reasoning."""
         return f"${self._to_decimal(value):,.2f}"
 
     def _format_percent(self, value: Decimal) -> str:
+        """Format a Decimal percentage to two fractional digits."""
         return f"{value.quantize(Decimal('0.01'))}%"
 
     def _cpi_threshold(self) -> Decimal:
+        """Return the configured CPI threshold as a Decimal."""
         return self._to_decimal(self.cpi_threshold_percent)
 
     def _to_decimal(self, value: Decimal | float | int) -> Decimal:
+        """Convert a numeric value to a finite Decimal."""
         try:
             result = Decimal(str(value))
         except (InvalidOperation, ValueError) as exc:
@@ -519,6 +550,7 @@ class DecisionEngine:
         return result
 
     def _is_finite_number(self, value: object) -> bool:
+        """Return whether a value is a finite non-boolean number."""
         if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
             return False
         try:
@@ -527,10 +559,13 @@ class DecisionEngine:
             return False
 
     def _normalize_text(self, value: str) -> str:
+        """Normalize text for case-insensitive term matching."""
         return re.sub(r"\s+", " ", value.strip().lower())
 
     def _is_blank(self, value: str | None) -> bool:
+        """Return whether a text value is missing or only whitespace."""
         return value is None or not value.strip()
 
     def _today(self) -> date:
+        """Return the configured evaluation date or the current date."""
         return self.as_of_date or date.today()
