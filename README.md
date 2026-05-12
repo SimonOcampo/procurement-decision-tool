@@ -37,6 +37,12 @@ A web-based procurement decision tool that captures procurement requests, evalua
 - [x] Background tasks for immediate email notifications upon submission.
 - [x] Cron-based weekly summary email (runs every Friday at 5 PM).
 
+### 5. Bonus Features
+- [x] **Admin Dashboard:** Submission command center with summary metrics and recent submissions table.
+- [x] **Filtering & Search:** Client-side search and decision filtering for stored submissions.
+- [x] **Export to CSV:** Exports the currently filtered dashboard rows.
+- [x] **Suggested Cheaper Alternatives:** Displays comparable market options from pricing lookup results.
+
 ---
 
 ## 🛠️ Tech Stack

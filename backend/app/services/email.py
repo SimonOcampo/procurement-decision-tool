@@ -48,6 +48,16 @@ def _raw_flags(pricing_analysis_result: dict[str, Any]) -> set[str]:
     }
 
 
+def _format_flag_label(value: str) -> str:
+    """Return a human-readable flag label."""
+    labels = {
+        "should_be_renegotiated": "Should be renegotiated",
+        "excessive_price_increase": "Excessive price increase",
+    }
+    normalized = value.strip().lower()
+    return labels.get(normalized, normalized.replace("_", " ").replace("-", " ").title())
+
+
 def summarize_key_flags(pricing_analysis_result: dict[str, Any]) -> list[dict[str, str]]:
     """Summarize CPI, renewal, and pricing issues for notification emails."""
     flags = _raw_flags(pricing_analysis_result)
@@ -61,7 +71,8 @@ def summarize_key_flags(pricing_analysis_result: dict[str, Any]) -> list[dict[st
         or "excessive_price_increase" in flags
         or "above-cpi price increase" in score_factors
     )
-    renewal_issue = "should_be_renegotiated" in flags or any("renewal" in flag for flag in flags)
+    renewal_flags = sorted(flag for flag in flags if flag == "should_be_renegotiated" or "renewal" in flag)
+    renewal_issue = bool(renewal_flags)
     pricing_issue = market_signal == "above" or "above-market price" in score_factors
 
     pricing_detail = "None"
@@ -75,12 +86,18 @@ def summarize_key_flags(pricing_analysis_result: dict[str, Any]) -> list[dict[st
         {
             "label": "CPI issue",
             "status": "Yes" if cpi_issue else "No",
-            "detail": str(price_increase.get("value") or "None") if cpi_issue else "None",
+            "detail": (
+                f"Price increase is {price_increase.get('value')}"
+                if cpi_issue and price_increase.get("value")
+                else "Excessive price increase"
+                if cpi_issue
+                else "None"
+            ),
         },
         {
             "label": "Renewal issue",
             "status": "Yes" if renewal_issue else "No",
-            "detail": ", ".join(sorted(flags)) if renewal_issue else "None",
+            "detail": ", ".join(_format_flag_label(flag) for flag in renewal_flags) if renewal_issue else "None",
         },
         {
             "label": "Pricing issue",
@@ -92,24 +109,26 @@ def summarize_key_flags(pricing_analysis_result: dict[str, Any]) -> list[dict[st
 
 def _key_flags_text(pricing_analysis_result: dict[str, Any]) -> str:
     """Return key flags as plain text."""
-    return "\n".join(
-        f"- {flag['label']}: {flag['status']} ({flag['detail']})"
+    active_flags = [
+        f"- {flag['label']}: {flag['detail']}"
         for flag in summarize_key_flags(pricing_analysis_result)
-    )
+        if flag['status'] == "Yes"
+    ]
+    return "\n".join(active_flags) if active_flags else "None"
 
 
 def _key_flags_html(pricing_analysis_result: dict[str, Any]) -> str:
     """Return key flags as HTML list items."""
     rows = []
     for flag in summarize_key_flags(pricing_analysis_result):
-        rows.append(
-            "<li>"
-            f"<strong>{escape(flag['label'])}:</strong> "
-            f"{escape(flag['status'])}"
-            f" - {escape(flag['detail'])}"
-            "</li>"
-        )
-    return "\n".join(rows)
+        if flag['status'] == "Yes":
+            rows.append(
+                "<li>"
+                f"<strong>{escape(flag['label'])}:</strong> "
+                f"{escape(flag['detail'])}"
+                "</li>"
+            )
+    return "\n".join(rows) if rows else "<li>None</li>"
 
 
 async def _send_email(subject: str, recipients: list[str], html_content: str, text_content: str) -> None:

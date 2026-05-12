@@ -290,6 +290,21 @@ function formatMarketSignal(value) {
   return "Market unknown";
 }
 
+function comparableOptionsFromResponse(response) {
+  const matchedItems =
+    response?.pricing_analysis_result?.market_price_analysis?.matched_items ?? [];
+
+  return matchedItems
+    .map((item) => ({
+      title: String(item?.title || "Comparable option"),
+      source: String(item?.source || "Market source"),
+      price: Number(item?.price),
+    }))
+    .filter((item) => Number.isFinite(item.price) && item.price > 0)
+    .sort((left, right) => left.price - right.price)
+    .slice(0, 3);
+}
+
 export default function ProcurementRequestForm() {
   const [formState, setFormState] = useState(initialState);
   const { values, submitStatus, submitError, submittedResponse } = formState;
@@ -338,6 +353,10 @@ export default function ProcurementRequestForm() {
     ["above-market price", "good market price"].includes(entry.factor),
   );
   const showMarketSignal = marketPriceSignal === "unknown" || !hasMarketPriceFactor;
+  const comparableOptions = useMemo(
+    () => comparableOptionsFromResponse(submittedResponse),
+    [submittedResponse],
+  );
 
   function handleChange(event) {
     const { name, type, checked, value } = event.target;
@@ -837,6 +856,22 @@ export default function ProcurementRequestForm() {
                     </span>
                   ))}
                 </div>
+                {comparableOptions.length > 0 ? (
+                  <div className="market-options">
+                    <div className="market-options__header">
+                      <span>Comparable market options</span>
+                    </div>
+                    <div className="market-options__list">
+                      {comparableOptions.map((option) => (
+                        <div className="market-option" key={`${option.source}-${option.title}-${option.price}`}>
+                          <strong>{currencyFormatter.format(option.price)}</strong>
+                          <span>{option.title}</span>
+                          <em>{option.source}</em>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : submitStatus === "success" ? (
               <span className="submission-status__message submission-status__message--success">

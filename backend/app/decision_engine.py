@@ -579,6 +579,7 @@ class DecisionEngine:
             ),
             fallback_message=fallback_message,
         )
+        reasoning = self._include_required_flag_reasoning(reasoning, ctx)
 
         if len(reasoning) <= self.max_reasoning_length:
             return reasoning
@@ -614,6 +615,10 @@ class DecisionEngine:
                 f"The justification was rated poor because {self._reason_fragment(str(justification_reason))}."
             )
 
+        renegotiation_note = self._renegotiation_note(ctx)
+        if renegotiation_note is not None:
+            sentences.append(renegotiation_note)
+
         if not sentences and rule_notes:
             sentences.append(rule_notes[0])
 
@@ -626,6 +631,32 @@ class DecisionEngine:
             sentences.append(f"{display_item_name} was evaluated against the configured procurement rules and scoring criteria.")
 
         return " ".join(sentences)
+
+    def _include_required_flag_reasoning(self, reasoning: str, ctx: _EvaluationContext) -> str:
+        """Append required flag explanations that the generated message omitted."""
+        renegotiation_note = self._renegotiation_note(ctx)
+        if renegotiation_note is None:
+            return reasoning
+
+        normalized_reasoning = self._normalize_text(reasoning)
+        if "renegotiat" in normalized_reasoning:
+            return reasoning
+
+        return f"{reasoning.rstrip()} {renegotiation_note}"
+
+    def _renegotiation_note(self, ctx: _EvaluationContext) -> str | None:
+        """Return the plain-language renegotiation flag note when applicable."""
+        if "should_be_renegotiated" not in ctx.flags:
+            return None
+
+        for reason in ctx.reasons:
+            if "renegotiation recommended" in reason.lower():
+                return self._normalize_reason_note(reason).replace(
+                    "renegotiation recommended",
+                    "it should be renegotiated",
+                )
+
+        return "This renewal should be renegotiated before approval."
 
     def _format_applied_score_factors(self, score_breakdown: list[dict[str, int | str]]) -> str:
         """Return a natural-language list of applied score factors."""
