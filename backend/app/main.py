@@ -9,12 +9,13 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .database import SessionLocal, engine
+from .database import SessionLocal, engine, get_db
 from .models import Base, DecisionResult, ProcurementSubmission
 from .routers.submissions import router as submissions_router
 from .services.email import send_weekly_summary_email, summarize_key_flags
@@ -161,6 +162,14 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     api.include_router(submissions_router)
+
+    @api.post("/dev/trigger-weekly-summary", tags=["Development"])
+    async def trigger_weekly_summary(
+        background_tasks: BackgroundTasks,
+        db: Session = Depends(get_db),
+    ):
+        background_tasks.add_task(weekly_summary_job)
+        return {"message": "Weekly summary triggered manually! Check the logs/inbox."}
 
     return api
 
