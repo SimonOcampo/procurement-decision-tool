@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from dataclasses import dataclass, field
@@ -64,12 +65,8 @@ class _EvaluationContext:
             self.reasons.append(reason)
             return
 
-        absolute_points = abs(points)
-        point_label = "point" if absolute_points == 1 else "points"
-        if points >= 0:
-            self.reasons.append(f"Scoring: {factor} adds {absolute_points} {point_label}.")
-        else:
-            self.reasons.append(f"Scoring: {factor} subtracts {absolute_points} {point_label}.")
+        sign = "+" if points >= 0 else ""
+        self.reasons.append(f"({sign}{points}) {factor.capitalize()}.")
 
 
 @dataclass(slots=True)
@@ -81,7 +78,6 @@ class DecisionEngine:
     cpi_threshold_percent: float = 8.0
     high_cost_per_user_threshold: float = 1_000.0
     renewal_cycle_review_threshold: int = 2
-    poor_justification_min_words: int = 8
     max_reasoning_length: int = 5_000
     as_of_date: date | None = None
 
@@ -100,10 +96,6 @@ class DecisionEngine:
     good_market_terms: tuple[str, ...] = (
         "below market", "at market", "market rate", "competitive price",
         "competitive pricing", "discounted", "good market price",
-    )
-    vague_justification_terms: tuple[str, ...] = (
-        "needed", "nice to have", "misc", "miscellaneous",
-        "tbd", "asap", "important", "required",
     )
     no_usage_justification_terms: tuple[str, ...] = (
         "none", "no usage", "unknown", "n/a", "na",
@@ -132,35 +124,52 @@ class DecisionEngine:
             raise ValueError("high_cost_per_user_threshold cannot be negative.")
         if self.renewal_cycle_review_threshold < 1:
             raise ValueError("renewal_cycle_review_threshold must be at least 1.")
-        if self.poor_justification_min_words < 1:
-            raise ValueError("poor_justification_min_words must be at least 1.")
         if self.max_reasoning_length < 120:
             raise ValueError("max_reasoning_length is too small for audit explanations.")
 
-    def evaluate(self, submission: SubmissionCreate) -> dict[str, Any]:
+    async def evaluate(self, submission: SubmissionCreate) -> dict[str, Any]:
         """Evaluate a procurement submission and return decision metadata."""
         ctx = _EvaluationContext()
 
         if not self._validate_numeric_inputs(submission, ctx):
             decision, final_reason = self._resolve_decision(ctx)
             ctx.note(final_reason)
-            return self._build_result(decision, ctx, None, "unknown")
+            return await self._build_result(decision, ctx, submission, None, None, None)
 
         total_cost = self._to_decimal(submission.total_cost)
         cost_per_user = self._to_decimal(submission.cost_per_user)
         price_increase = self._price_increase_analysis(submission)
-        market_price_signal = self._market_price_signal(submission)
+
+        from .justification_analyzer import analyze_justification_details
+        market_price_analysis, justification_analysis = await asyncio.gather(
+            self._market_price_analysis(submission),
+            analyze_justification_details(
+                submission.item_service_name,
+                submission.reason_for_purchase,
+            ),
+        )
+        market_price_signal = str(market_price_analysis["signal"])
+        has_poor_justification = justification_analysis.is_poor
 
         self._apply_core_rules(submission, total_cost, ctx)
         self._apply_renewal_rules(submission, price_increase, ctx)
         self._apply_cpi_rules(price_increase, ctx)
         self._apply_cost_value_rules(submission, total_cost, cost_per_user, ctx)
-        self._apply_scoring_rules(submission, total_cost, price_increase, market_price_signal, ctx)
+        self._apply_scoring_rules(
+            submission, total_cost, price_increase, market_price_signal, has_poor_justification, ctx
+        )
 
         decision, final_reason = self._resolve_decision(ctx)
         ctx.note(final_reason)
 
-        return self._build_result(decision, ctx, price_increase, market_price_signal)
+        return await self._build_result(
+            decision,
+            ctx,
+            submission,
+            price_increase,
+            market_price_analysis,
+            justification_analysis,
+        )
 
     def _apply_core_rules(
         self,
@@ -174,32 +183,32 @@ class DecisionEngine:
         no_vendor = not submission.vendor_selected or self._is_blank(submission.vendor_name)
 
         if missing_justification:
-            ctx.reject("Hard rule triggered: missing justification requires rejection.")
+            ctx.reject("Missing business justification — rejection required.")
 
         if no_vendor and unclear_deliverables:
-            ctx.reject("Hard rule triggered: missing vendor and unclear deliverables require rejection.")
+            ctx.reject("No vendor selected and deliverables are unclear — rejection required.")
         elif no_vendor:
-            ctx.reject("Vendor transparency rule triggered: no vendor selected requires rejection.")
+            ctx.reject("No vendor selected — rejection required.")
         elif unclear_deliverables:
-            ctx.reject("Vendor transparency rule triggered: deliverables are unclear, requiring rejection.")
+            ctx.reject("Deliverables are unclear — rejection required.")
 
         low_threshold = self._to_decimal(self.low_cost_threshold)
         high_threshold = self._to_decimal(self.high_cost_threshold)
 
         if total_cost < low_threshold and submission.is_budgeted:
             ctx.approve_candidate_reason(
-                f"Core rule triggered: total cost {self._format_money(total_cost)} is below "
-                f"{self._format_money(low_threshold)} and budgeted, so the request is eligible for approval."
+                f"Total cost ({self._format_money(total_cost)}) is below {self._format_money(low_threshold)} "
+                f"and budgeted — eligible for approval."
             )
         elif low_threshold <= total_cost < high_threshold:
             ctx.review(
-                f"Core rule triggered: total cost {self._format_money(total_cost)} is between "
-                f"{self._format_money(low_threshold)} and {self._format_money(high_threshold)}, requiring review."
+                f"Total cost ({self._format_money(total_cost)}) falls between {self._format_money(low_threshold)} "
+                f"and {self._format_money(high_threshold)} — review required."
             )
         elif total_cost >= high_threshold:
             ctx.review(
-                f"Core rule triggered: total cost {self._format_money(total_cost)} is at or above "
-                f"{self._format_money(high_threshold)}, requiring review or escalation."
+                f"Total cost ({self._format_money(total_cost)}) exceeds {self._format_money(high_threshold)} "
+                f"— review or escalation required."
             )
 
     def _apply_renewal_rules(
@@ -215,25 +224,24 @@ class DecisionEngine:
         today = self._today()
 
         if self._has_no_usage_justification(submission.usage_volume):
-            ctx.reject("Hard rule triggered: renewal has no usage justification, requiring rejection.")
+            ctx.reject("Renewal has no usage justification — rejection required.")
 
         if price_increase.is_above_cpi:
             ctx.review(
-                f"Renewal rule triggered: renewal price increase of {price_increase.display_value} exceeds "
-                f"the CPI threshold of {self._format_percent(self._cpi_threshold())}, requiring review."
+                f"Renewal price increase ({price_increase.display_value}) exceeds CPI threshold "
+                f"({self._format_percent(self._cpi_threshold())}) — review required."
             )
 
         if submission.original_contract_start_date is not None and submission.original_contract_start_date > today:
-            ctx.review("Renewal rule triggered: original contract start date is in the future, requiring review.")
+            ctx.review("Original contract start date is in the future — review required.")
 
         if submission.last_renewal_date is not None and submission.last_renewal_date > today:
-            ctx.review("Renewal rule triggered: last renewal date is in the future, requiring review.")
+            ctx.review("Last renewal date is in the future — review required.")
 
         renewal_cycles = self._renewal_cycle_count(submission, today)
         if renewal_cycles >= self.renewal_cycle_review_threshold:
             ctx.review(
-                f"Renewal rule triggered: {renewal_cycles} renewal cycles have elapsed and the schema has no "
-                "renegotiation evidence field, requiring review."
+                f"{renewal_cycles} renewal cycles elapsed with no renegotiation evidence — review required."
             )
 
         if submission.last_renewal_date is not None and submission.last_renewal_date <= today:
@@ -241,8 +249,7 @@ class DecisionEngine:
             if months_since_last_renewal > 12:
                 ctx.flag("should_be_renegotiated")
                 ctx.note(
-                    f"Renewal flag: last renewal was {months_since_last_renewal} months ago, "
-                    "so it should be renegotiated."
+                    f"Last renewal was {months_since_last_renewal} months ago — renegotiation recommended."
                 )
 
     def _apply_cpi_rules(self, price_increase: _PriceIncreaseAnalysis, ctx: _EvaluationContext) -> None:
@@ -252,9 +259,8 @@ class DecisionEngine:
 
         ctx.flag("excessive_price_increase")
         ctx.review(
-            f"CPI rule triggered: price increase of {price_increase.display_value} exceeds "
-            f"the CPI threshold of {self._format_percent(self._cpi_threshold())}, so it is flagged as excessive "
-            "and requires review."
+            f"Price increase ({price_increase.display_value}) exceeds CPI threshold "
+            f"({self._format_percent(self._cpi_threshold())}) — flagged as excessive, review required."
         )
 
     def _apply_cost_value_rules(
@@ -272,17 +278,17 @@ class DecisionEngine:
         if high_cost_per_user and low_usage:
             if submission.business_impact == BusinessImpact.NICE_TO_HAVE or not submission.is_budgeted:
                 ctx.reject(
-                    f"Cost vs value rule triggered: cost per user {self._format_money(cost_per_user)} is high "
-                    "and usage is low or missing, requiring rejection."
+                    f"Cost per user ({self._format_money(cost_per_user)}) is high with low/missing usage "
+                    "— rejection required."
                 )
             else:
                 ctx.review(
-                    f"Cost vs value rule triggered: cost per user {self._format_money(cost_per_user)} is high "
-                    "and usage is low or missing, requiring review."
+                    f"Cost per user ({self._format_money(cost_per_user)}) is high with low/missing usage "
+                    "— review required."
                 )
 
         if submission.business_impact == BusinessImpact.NICE_TO_HAVE and high_cost:
-            ctx.reject("Hard rule triggered: nice-to-have request with high cost requires rejection.")
+            ctx.reject("Nice-to-have request with high cost — rejection required.")
 
     def _apply_scoring_rules(
         self,
@@ -290,6 +296,7 @@ class DecisionEngine:
         total_cost: Decimal,
         price_increase: _PriceIncreaseAnalysis,
         market_price_signal: MarketPriceSignal,
+        has_poor_justification: bool,
         ctx: _EvaluationContext,
     ) -> None:
         """Apply additive scoring rules after mandatory rule checks."""
@@ -300,7 +307,7 @@ class DecisionEngine:
             ctx.add_score(
                 "revenue-generating business impact",
                 3,
-                "Scoring: revenue-generating business impact adds 3 points and increases approval likelihood.",
+                "(+3) Revenue-generating impact — increases approval likelihood.",
             )
         elif submission.business_impact == BusinessImpact.COST_SAVING:
             ctx.add_score("cost-saving business impact", 2)
@@ -311,7 +318,7 @@ class DecisionEngine:
         if price_increase.is_above_cpi:
             ctx.add_score("above-CPI price increase", -2)
 
-        if self._has_poor_justification(submission.reason_for_purchase):
+        if has_poor_justification:
             ctx.add_score("poor justification", -3)
 
         if market_price_signal == "above":
@@ -322,19 +329,18 @@ class DecisionEngine:
     def _resolve_decision(self, ctx: _EvaluationContext) -> tuple[DecisionResult, str]:
         """Resolve the final decision from hard rules, review rules, and score."""
         if ctx.hard_reject:
-            return DecisionResult.REJECT, f"Final decision: reject because one or more hard-reject rules triggered; score {ctx.score}."
+            return DecisionResult.REJECT, f"Final: Rejected (score: {ctx.score}) — hard-reject rule(s) triggered."
 
         if ctx.mandatory_review:
-            return DecisionResult.REVIEW, f"Final decision: review because one or more mandatory-review rules triggered; score {ctx.score}."
+            return DecisionResult.REVIEW, f"Final: Review required (score: {ctx.score}) — mandatory-review rule(s) triggered."
 
         if ctx.approval_candidate and ctx.score >= 0:
             return DecisionResult.APPROVE, (
-                f"Final decision: approve because the low-cost budgeted approval rule applies and score {ctx.score} "
-                "is not negative."
+                f"Final: Approved (score: {ctx.score}) — low-cost budgeted rule satisfied."
             )
 
         decision = self._decision_from_score(ctx.score)
-        return decision, f"Final decision: {decision.value} from score {ctx.score} using score bands."
+        return decision, f"Final: {decision.value.capitalize()} (score: {ctx.score}) — determined by score bands."
 
     def _decision_from_score(self, score: int) -> DecisionResult:
         """Map the numeric score to its configured decision band."""
@@ -388,8 +394,16 @@ class DecisionEngine:
             months -= 1
         return max(months, 0)
 
-    def _market_price_signal(self, submission: SubmissionCreate) -> MarketPriceSignal:
-        """Infer market pricing signal from submission text fields."""
+    async def _market_price_analysis(self, submission: SubmissionCreate) -> dict[str, Any]:
+        """Infer market pricing signal from external API, then submission text fields."""
+        from .pricing_analyzer import analyze_price_details
+
+        # 1. Attempt external API lookup first
+        analysis = await analyze_price_details(submission.item_service_name, float(submission.unit_cost))
+        if analysis["signal"] != "unknown":
+            return analysis
+
+        # 2. Fallback to NLP text analysis if scrape fails
         text = " ".join(
             (
                 submission.description,
@@ -401,19 +415,20 @@ class DecisionEngine:
         )
 
         if self._contains_term(text, self.above_market_terms):
-            return "above"
+            return {
+                **analysis,
+                "signal": "above",
+                "source": "submission_text",
+                "reason": "Submission text indicates the price is above market.",
+            }
         if self._contains_term(text, self.good_market_terms):
-            return "good"
-        return "unknown"
-
-    def _has_poor_justification(self, value: str | None) -> bool:
-        """Return whether the purchase justification is missing or too vague."""
-        if self._is_blank(value):
-            return True
-
-        cleaned = self._normalize_text(value)
-        word_count = len(re.findall(r"[a-z0-9]+", cleaned))
-        return word_count < self.poor_justification_min_words or cleaned in self.vague_justification_terms
+            return {
+                **analysis,
+                "signal": "good",
+                "source": "submission_text",
+                "reason": "Submission text indicates the price is competitive or at market.",
+            }
+        return analysis
 
     def _has_low_or_missing_usage(self, value: str | None) -> bool:
         """Return whether usage information is absent or indicates low usage."""
@@ -432,11 +447,11 @@ class DecisionEngine:
         valid = True
 
         if not isinstance(submission.quantity, int) or submission.quantity <= 0:
-            ctx.reject("Hard rule triggered: invalid quantity requires rejection.")
+            ctx.reject("Invalid quantity — rejection required.")
             valid = False
 
         if not isinstance(submission.number_of_users, int) or submission.number_of_users <= 0:
-            ctx.reject("Hard rule triggered: invalid number_of_users requires rejection.")
+            ctx.reject("Invalid number of users — rejection required.")
             valid = False
 
         if not valid:
@@ -449,7 +464,7 @@ class DecisionEngine:
                 "cost_per_user": submission.cost_per_user,
             }
         except (ArithmeticError, TypeError, ValueError, OverflowError):
-            ctx.reject("Hard rule triggered: derived cost values could not be evaluated safely, requiring rejection.")
+            ctx.reject("Derived cost values could not be evaluated — rejection required.")
             return False
 
         if submission.previous_cost is not None:
@@ -459,26 +474,35 @@ class DecisionEngine:
 
         for field_name, value in numeric_values.items():
             if not self._is_finite_number(value):
-                ctx.reject(f"Hard rule triggered: {field_name} must be finite, requiring rejection.")
+                ctx.reject(f"{field_name} must be finite — rejection required.")
                 valid = False
             elif value < 0:
-                ctx.reject(f"Hard rule triggered: {field_name} cannot be negative, requiring rejection.")
+                ctx.reject(f"{field_name} cannot be negative — rejection required.")
                 valid = False
 
         return valid
 
-    def _build_result(
+    async def _build_result(
         self,
         decision: DecisionResult,
         ctx: _EvaluationContext,
+        submission: SubmissionCreate,
         price_increase: _PriceIncreaseAnalysis | None,
-        market_price_signal: MarketPriceSignal,
+        market_price_analysis: dict[str, Any] | None,
+        justification_analysis: Any | None,
     ) -> dict[str, Any]:
         """Build the API-facing decision result from evaluation context."""
+        market_price_signal = (
+            str(market_price_analysis["signal"]) if market_price_analysis is not None else "unknown"
+        )
         pricing_analysis_result: dict[str, Any] = {
             "flags": list(ctx.flags),
             "market_price_signal": market_price_signal,
+            "market_price_analysis": market_price_analysis or {},
             "score_breakdown": list(ctx.score_breakdown),
+            "justification_analysis": (
+                justification_analysis.model_dump() if justification_analysis is not None else {}
+            ),
             "cpi_threshold_percent": self._format_percent(self._cpi_threshold()),
         }
 
@@ -491,7 +515,13 @@ class DecisionEngine:
         return {
             "decision_result": decision.value,
             "score": ctx.score,
-            "reasoning": self._format_reasoning(ctx.reasons),
+            "reasoning": await self._format_reasoning(
+                decision,
+                ctx,
+                submission,
+                market_price_analysis,
+                justification_analysis,
+            ),
             "pricing_analysis_result": pricing_analysis_result,
         }
 
@@ -519,12 +549,119 @@ class DecisionEngine:
 
         return False
 
-    def _format_reasoning(self, reasons: list[str]) -> str:
-        """Join and trim reasoning notes to the configured maximum length."""
-        reasoning = " ".join(reason for reason in reasons if reason).strip()
+    async def _format_reasoning(
+        self,
+        decision: DecisionResult,
+        ctx: _EvaluationContext,
+        submission: SubmissionCreate,
+        market_price_analysis: dict[str, Any] | None,
+        justification_analysis: Any | None,
+    ) -> str:
+        """Format reasoning notes as a concise user-facing paragraph."""
+        fallback_message = self._fallback_reasoning(
+            ctx,
+            submission,
+            market_price_analysis,
+            justification_analysis,
+        )
+
+        from .decision_messenger import draft_decision_message
+
+        reasoning = await draft_decision_message(
+            decision=decision.value,
+            score=ctx.score,
+            item_name=submission.item_service_name,
+            reasoning_notes=list(ctx.reasons),
+            score_breakdown=list(ctx.score_breakdown),
+            pricing_analysis=market_price_analysis or {},
+            justification_analysis=(
+                justification_analysis.model_dump() if justification_analysis is not None else {}
+            ),
+            fallback_message=fallback_message,
+        )
+
         if len(reasoning) <= self.max_reasoning_length:
             return reasoning
         return reasoning[: self.max_reasoning_length - 3].rstrip() + "..."
+
+    def _fallback_reasoning(
+        self,
+        ctx: _EvaluationContext,
+        submission: SubmissionCreate,
+        market_price_analysis: dict[str, Any] | None,
+        justification_analysis: Any | None,
+    ) -> str:
+        """Build a deterministic paragraph if Gemini is unavailable or slow."""
+        item_name = submission.item_service_name
+        display_item_name = item_name[:1].upper() + item_name[1:]
+        applied_factors = {str(entry["factor"]) for entry in ctx.score_breakdown if "factor" in entry}
+        rule_notes = [
+            self._normalize_reason_note(reason)
+            for reason in ctx.reasons
+            if reason and not reason.startswith("Final:") and not re.match(r"^\([+-]?\d+\)", reason)
+        ]
+
+        sentences: list[str] = []
+        pricing_reason = (market_price_analysis or {}).get("reason")
+        if "above-market price" in applied_factors and pricing_reason:
+            sentences.append(
+                f"{display_item_name} was flagged for pricing because {self._reason_fragment(str(pricing_reason))}."
+            )
+
+        justification_reason = getattr(justification_analysis, "reason", None)
+        if "poor justification" in applied_factors and justification_reason:
+            sentences.append(
+                f"The justification was rated poor because {self._reason_fragment(str(justification_reason))}."
+            )
+
+        if not sentences and rule_notes:
+            sentences.append(rule_notes[0])
+
+        if "budgeted request" in applied_factors and len(applied_factors) > 1:
+            sentences.append("The request being budgeted helped, but the negative factors outweighed that credit.")
+        elif "budgeted request" in applied_factors:
+            sentences.append("The request being budgeted supported approval.")
+
+        if not sentences:
+            sentences.append(f"{display_item_name} was evaluated against the configured procurement rules and scoring criteria.")
+
+        return " ".join(sentences)
+
+    def _format_applied_score_factors(self, score_breakdown: list[dict[str, int | str]]) -> str:
+        """Return a natural-language list of applied score factors."""
+        factors = [
+            f"{str(entry['factor']).replace('-', ' ')} ({int(entry['points']):+d})"
+            for entry in score_breakdown
+            if "factor" in entry and "points" in entry
+        ]
+        return self._join_phrases(factors)
+
+    def _join_phrases(self, phrases: list[str]) -> str:
+        """Join a short list of phrases in prose."""
+        if not phrases:
+            return ""
+        if len(phrases) == 1:
+            return phrases[0]
+        if len(phrases) == 2:
+            return f"{phrases[0]} and {phrases[1]}"
+        return f"{', '.join(phrases[:-1])}, and {phrases[-1]}"
+
+    def _normalize_reason_note(self, reason: str) -> str:
+        """Normalize one audit note for use inside a paragraph."""
+        cleaned = re.sub(r"\s+", " ", reason).strip()
+        cleaned = cleaned.replace(" — eligible for approval", ", which supports approval eligibility")
+        if cleaned.endswith((".", "!", "?")):
+            return cleaned
+        return f"{cleaned}."
+
+    def _reason_fragment(self, reason: str) -> str:
+        """Convert a sentence into a lower-case fragment after 'because'."""
+        cleaned = re.sub(r"\s+", " ", reason).strip().rstrip(".")
+        if not cleaned:
+            return "the available evidence supports this factor"
+        if cleaned.lower().startswith("the "):
+            return "the " + cleaned[4:]
+        return cleaned[0].lower() + cleaned[1:]
 
     def _format_money(self, value: Decimal | float | int) -> str:
         """Format a numeric value as currency for audit reasoning."""

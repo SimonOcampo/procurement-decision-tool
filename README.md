@@ -13,7 +13,7 @@ A web-based procurement decision tool that captures procurement requests, evalua
 - [x] **Decision Engine:** Integrated rules + scoring system.
 - [x] **Notification Service:** Simulated email notifications configured for both individual submissions and weekly summaries.
 - [x] **Scheduler:** `apscheduler` implemented for automated Friday weekly reports.
-- [ ] **Pricing Analyzer:** Currently implemented as a mock/stub (needs external API or scraper integration).
+- [x] **Pricing Analyzer:** Provider-based lookup with DummyJSON as the demo-safe default and optional SerpApi Google Shopping support when configured.
 
 ### 2. Input Form Requirements
 - [x] **3.1 Basic Information** (Requester Name, Department, Submission Date)
@@ -54,7 +54,7 @@ Ensure you have Docker Desktop installed and running. Start the PostgreSQL datab
 ```bash
 docker compose up -d
 ```
-*(Note: The database runs on port `5433` locally to avoid conflicts with existing Postgres installations, mapped to standard port `5432` internally).*
+*(Note: the database binds to `127.0.0.1:5433` locally to avoid conflicts with existing Postgres installations while keeping the dev database off the public network. If you previously started it while bound to all interfaces and get authentication failures, recreate the local volume with `docker compose down -v` before starting it again.)*
 
 ### 2. Backend Setup
 The backend runs on FastAPI and requires Python.
@@ -64,6 +64,15 @@ cd backend
 uvicorn app.main:app --reload
 ```
 The API will be available at `http://localhost:8000`. You can view the interactive API documentation at `http://localhost:8000/docs`.
+
+Optional pricing configuration:
+```bash
+PRICING_PROVIDER=dummyjson
+# or, for live Google Shopping market data through SerpApi:
+PRICING_PROVIDER=serpapi
+SERPAPI_API_KEY=your-serpapi-api-key
+```
+If SerpApi is selected but the API key is missing, unavailable, or returns no comparable product, the backend falls back to DummyJSON and then to the existing submission-text pricing hints. This avoids raw browser scraping, CAPTCHA risk, and brittle retailer page parsing while still attempting external market validation.
 
 ### 3. Frontend Setup
 The frontend is a Vite-based React application.

@@ -24,7 +24,7 @@ async def submit_request(
 ) -> ProcurementSubmission:
     """Create, evaluate, persist, and notify for a procurement submission."""
     engine_instance = DecisionEngine()
-    eval_result = engine_instance.evaluate(submission)
+    eval_result = await engine_instance.evaluate(submission)
 
     db_submission = ProcurementSubmission(
         **submission.model_dump(),
@@ -38,8 +38,6 @@ async def submit_request(
     db.commit()
     db.refresh(db_submission)
 
-    flags = eval_result["pricing_analysis_result"].get("flags", [])
-
     background_tasks.add_task(
         send_submission_email,
         submission_id=db_submission.id,
@@ -48,7 +46,7 @@ async def submit_request(
         total_cost=db_submission.total_cost,
         decision=db_submission.decision_result.value,
         score=db_submission.score,
-        flags=flags,
+        pricing_analysis_result=eval_result["pricing_analysis_result"],
     )
 
     return db_submission

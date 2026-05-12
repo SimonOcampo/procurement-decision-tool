@@ -13,6 +13,10 @@ __pycache__/
 *$py.class
 .pytest_cache/
 procurement.db
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
 .venv/
 venv/
 env/
@@ -21,6 +25,9 @@ pip-delete-this-directory.txt
 
 # --- Environment Variables ---
 .env
+.env*
+!.env.example
+!*/.env.example
 .env.local
 .env.development.local
 .env.test.local

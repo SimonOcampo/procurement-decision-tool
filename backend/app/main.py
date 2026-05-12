@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -15,14 +17,25 @@ from .config import get_settings
 from .database import SessionLocal, engine
 from .models import Base, DecisionResult, ProcurementSubmission
 from .routers.submissions import router as submissions_router
-from .services.email import send_weekly_summary_email
+from .services.email import send_weekly_summary_email, summarize_key_flags
 
 
 settings = get_settings()
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler()
+scheduler_timezone = ZoneInfo(settings.scheduler_timezone)
+scheduler = AsyncIOScheduler(timezone=scheduler_timezone)
+
+
+def _active_key_flags(pricing_analysis_result: dict) -> str:
+    """Return active key flag labels for summary tables."""
+    active_flags = [
+        flag["label"]
+        for flag in summarize_key_flags(pricing_analysis_result)
+        if flag["status"] == "Yes"
+    ]
+    return ", ".join(active_flags) if active_flags else "None"
 
 
 def gather_weekly_metrics() -> dict:
@@ -30,7 +43,11 @@ def gather_weekly_metrics() -> dict:
     with SessionLocal() as db:
         one_week_ago = datetime.now(timezone.utc) - timedelta(days=7)
 
-        stmt = select(ProcurementSubmission).where(ProcurementSubmission.created_at >= one_week_ago)
+        stmt = (
+            select(ProcurementSubmission)
+            .where(ProcurementSubmission.created_at >= one_week_ago)
+            .order_by(desc(ProcurementSubmission.created_at))
+        )
         recent_submissions = list(db.scalars(stmt).all())
 
         total_submissions = len(recent_submissions)
@@ -70,6 +87,29 @@ def gather_weekly_metrics() -> dict:
             for s in top_5
         ]
 
+        vendor_counts = Counter(
+            s.vendor_name for s in recent_submissions if s.vendor_name and s.vendor_name.strip()
+        )
+        frequent_vendors = [
+            {"vendor_name": vendor_name, "submission_count": submission_count}
+            for vendor_name, submission_count in vendor_counts.most_common()
+        ]
+
+        submission_rows = [
+            {
+                "id": str(s.id),
+                "created_at": s.created_at.isoformat(),
+                "requester_name": s.requester_name,
+                "vendor_name": s.vendor_name or "Not selected",
+                "item_service_name": s.item_service_name,
+                "total_cost": s.total_cost,
+                "decision": s.decision_result.value,
+                "score": s.score,
+                "key_flags": _active_key_flags(s.pricing_analysis_result),
+            }
+            for s in recent_submissions
+        ]
+
         return {
             "total_submissions": total_submissions,
             "approve_count": approve_count,
@@ -79,6 +119,8 @@ def gather_weekly_metrics() -> dict:
             "total_approved": total_approved,
             "percent_review": percent_review,
             "top_5": top_5_data,
+            "frequent_vendors": frequent_vendors,
+            "submissions": submission_rows,
         }
 
 
@@ -94,7 +136,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize database tables and scheduler resources for the app lifecycle."""
     Base.metadata.create_all(bind=engine)
 
-    scheduler.add_job(weekly_summary_job, CronTrigger(day_of_week="fri", hour=17, minute=0))
+    scheduler.add_job(
+        weekly_summary_job,
+        CronTrigger(day_of_week="fri", hour=17, minute=0, timezone=scheduler_timezone),
+    )
     scheduler.start()
     logger.info("APScheduler started and weekly job configured.")
 

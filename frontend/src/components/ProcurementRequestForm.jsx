@@ -8,7 +8,7 @@ import Radio from "@mui/material/Radio";
 import RadioGroup from "@mui/material/RadioGroup";
 import TextField from "@mui/material/TextField";
 
-const API_BASE_URL = import.meta.env.VITE_API_URL?.trim();
+const API_ENDPOINT = "/api/submit-request";
 
 const urgencyOptions = [
   { value: "low", label: "Low" },
@@ -233,14 +233,6 @@ function buildPayload(values) {
   return payload;
 }
 
-function getApiUrl(path) {
-  if (!API_BASE_URL) {
-    throw new Error("VITE_API_URL is not configured.");
-  }
-
-  return `${API_BASE_URL.replace(/\/+$/, "")}${path}`;
-}
-
 function BooleanRadioGroup({ label, name, value, onChange }) {
   const labelId = `${name}-label`;
 
@@ -259,6 +251,43 @@ function BooleanRadioGroup({ label, name, value, onChange }) {
       </RadioGroup>
     </FormControl>
   );
+}
+
+function formatDecisionLabel(value) {
+  if (!value) {
+    return "";
+  }
+
+  return value.replace(/_/g, " ").replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function getDecisionTone(value) {
+  return ["approve", "review", "reject"].includes(value) ? value : "neutral";
+}
+
+function formatFactorLabel(value) {
+  return formatDecisionLabel(String(value || "").replace(/-/g, " "));
+}
+
+function formatPoints(value) {
+  const points = Number(value);
+  if (!Number.isFinite(points)) {
+    return "";
+  }
+
+  return points > 0 ? `+${points}` : String(points);
+}
+
+function formatMarketSignal(value) {
+  if (value === "above") {
+    return "Above market";
+  }
+
+  if (value === "good") {
+    return "Good market price";
+  }
+
+  return "Market unknown";
 }
 
 export default function ProcurementRequestForm() {
@@ -302,6 +331,13 @@ export default function ProcurementRequestForm() {
 
     return currencyFormatter.format((unitCost * quantity) / numberOfUsers);
   }, [values.number_of_users, values.quantity, values.unit_cost]);
+  const scoreBreakdown = submittedResponse?.pricing_analysis_result?.score_breakdown ?? [];
+  const marketPriceSignal =
+    submittedResponse?.pricing_analysis_result?.market_price_signal ?? "unknown";
+  const hasMarketPriceFactor = scoreBreakdown.some((entry) =>
+    ["above-market price", "good market price"].includes(entry.factor),
+  );
+  const showMarketSignal = marketPriceSignal === "unknown" || !hasMarketPriceFactor;
 
   function handleChange(event) {
     const { name, type, checked, value } = event.target;
@@ -347,7 +383,7 @@ export default function ProcurementRequestForm() {
     }));
 
     try {
-      const response = await fetch(getApiUrl("/submit-request"), {
+      const response = await fetch(API_ENDPOINT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -762,15 +798,56 @@ export default function ProcurementRequestForm() {
             </Box>
           </Box>
         </section>
-
         <footer className="form-actions">
-          <span role="status" aria-live="polite">
-            {submitStatus === "success"
-              ? submittedResponse
-                ? "Request submitted."
-                : "Request submitted with no response body."
-              : submitError || ""}
-          </span>
+          <div className="submission-status" role="status" aria-live="polite">
+            {submitStatus === "success" && submittedResponse ? (
+              <div
+                className={`decision-result decision-result--${getDecisionTone(
+                  submittedResponse.decision_result,
+                )}`}
+              >
+                <div className="decision-result__header">
+                  <div>
+                    <span className="decision-result__eyebrow">Final decision</span>
+                    <h3>{formatDecisionLabel(submittedResponse.decision_result)}</h3>
+                  </div>
+                  <span className="decision-result__score">Score {submittedResponse.score}</span>
+                </div>
+                <p className="decision-result__reason">
+                  {submittedResponse.reasoning}
+                </p>
+                <div className="decision-result__details">
+                  {showMarketSignal ? (
+                    <span
+                      className={`decision-result__signal decision-result__signal--${marketPriceSignal}`}
+                    >
+                      {formatMarketSignal(marketPriceSignal)}
+                    </span>
+                  ) : null}
+                  {scoreBreakdown.map((entry) => (
+                    <span
+                      className={`decision-result__factor ${
+                        Number(entry.points) < 0
+                          ? "decision-result__factor--negative"
+                          : "decision-result__factor--positive"
+                      }`}
+                      key={`${entry.factor}-${entry.points}`}
+                    >
+                      {formatFactorLabel(entry.factor)} {formatPoints(entry.points)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : submitStatus === "success" ? (
+              <span className="submission-status__message submission-status__message--success">
+                Request submitted.
+              </span>
+            ) : (
+              <span className="submission-status__message submission-status__message--error">
+                {submitError || ""}
+              </span>
+            )}
+          </div>
           <button type="submit" disabled={submitStatus === "submitting"}>
             {submitStatus === "submitting" ? "Submitting" : "Submit request"}
           </button>

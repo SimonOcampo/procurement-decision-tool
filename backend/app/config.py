@@ -25,6 +25,22 @@ class Settings(BaseSettings):
     email_from: str = "procurement-decision-tool@example.com"
     email_recipients: str = "procurement-team@example.com"
     weekly_summary_recipients: str = "stakeholders@example.com"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_use_tls: bool = False
+    smtp_use_starttls: bool = True
+    smtp_timeout_seconds: float = 10.0
+    scheduler_timezone: str = "America/New_York"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.1-flash-lite-preview"
+    gemini_timeout_seconds: float = 3.0
+    gemini_message_timeout_seconds: float = 2.0
+    pricing_provider: str = "dummyjson"
+    serpapi_api_key: str | None = None
+    pricing_lookup_timeout_seconds: float = 1.5
+    pricing_cache_ttl_seconds: int = 3600
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[1] / ".env",
@@ -47,6 +63,38 @@ class Settings(BaseSettings):
     def summary_email_recipients(self) -> list[str]:
         """Return configured recipients for weekly summary notifications."""
         return _csv_values(self.weekly_summary_recipients)
+
+    @property
+    def active_gemini_api_key(self) -> str | None:
+        """Return a usable Gemini API key, ignoring empty example values."""
+        if self.gemini_api_key is None:
+            return None
+
+        key = self.gemini_api_key.strip()
+        if not key or key == "your-gemini-api-key":
+            return None
+
+        return key
+
+    @property
+    def active_pricing_provider(self) -> str:
+        """Return the configured pricing provider, falling back to DummyJSON."""
+        provider = self.pricing_provider.strip().lower()
+        if provider in {"dummyjson", "serpapi"}:
+            return provider
+        return "dummyjson"
+
+    @property
+    def active_serpapi_api_key(self) -> str | None:
+        """Return a usable SerpApi API key, ignoring empty example values."""
+        if self.serpapi_api_key is None:
+            return None
+
+        key = self.serpapi_api_key.strip()
+        if not key or key == "your-serpapi-api-key":
+            return None
+
+        return key
 
 
 @lru_cache

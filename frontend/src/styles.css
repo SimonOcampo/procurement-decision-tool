@@ -197,6 +197,126 @@ h1 {
   padding: 24px 28px;
 }
 
+.submission-status {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.decision-result {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  color: #17211d;
+  background: #fffaf0;
+  border: 1.5px solid #17211d;
+  border-left-width: 8px;
+  border-radius: 6px;
+}
+
+.decision-result--approve {
+  border-left-color: #2f6f46;
+}
+
+.decision-result--review {
+  border-left-color: #9a6a16;
+}
+
+.decision-result--reject {
+  border-left-color: #a43d35;
+}
+
+.decision-result__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.decision-result__eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: #5f6c66;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+.decision-result h3 {
+  margin: 0;
+  font-size: 1.22rem;
+  line-height: 1.05;
+}
+
+.decision-result__score {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  color: #fffaf0;
+  background: #17211d;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.decision-result__reason {
+  max-width: 72ch;
+  margin: 0;
+  color: #35433e;
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.decision-result__details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.decision-result__signal,
+.decision-result__factor {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid rgba(23, 33, 29, 0.22);
+  border-radius: 6px;
+  background: rgba(255, 252, 244, 0.82);
+  color: #35433e;
+  font-size: 0.78rem;
+  font-weight: 900;
+}
+
+.decision-result__signal--above,
+.decision-result__factor--negative {
+  color: #842c25;
+  background: #f8e8e4;
+  border-color: rgba(164, 61, 53, 0.34);
+}
+
+.decision-result__signal--good,
+.decision-result__factor--positive {
+  color: #255a38;
+  background: #e8f1e8;
+  border-color: rgba(47, 111, 70, 0.34);
+}
+
+.submission-status__message {
+  min-height: 20px;
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+
+.submission-status__message--success {
+  color: #2f6f46;
+}
+
+.submission-status__message--error {
+  color: #a43d35;
+}
+
 .form-actions button {
   min-width: 178px;
   min-height: 48px;
@@ -213,7 +333,7 @@ h1 {
   background: #ad5229;
 }
 
-.form-actions span {
+.form-actions > span {
   min-height: 20px;
   color: #49615a;
   font-size: 0.9rem;
